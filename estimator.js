@@ -882,6 +882,13 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
     end:   "2027-01-31",          // inclusive, runs into the new year
     label: "Seasonal Special!",
     dates: "Black Friday - Jan 31st",
+
+    /* Services that do NOT show the banner on the first screen. The offer
+       block on the final screen is unaffected, so the promotion still appears
+       beside the price. Roofing is off because its lander carries its own
+       promotional header, and running both would state the same offer twice
+       within one scroll. */
+    bannerOff: ["roofing"],
     /* Short line for the banner. Roofing shows its two images instead, which
        already carry this wording, so only services without images use it. */
     shortByService: {
@@ -935,6 +942,14 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
       String(now.getMonth() + 1).padStart(2, "0") + "-" +
       String(now.getDate()).padStart(2, "0");
     if (today < PROMO.start || today > PROMO.end) return null;
+    return PROMO.byService[serviceId];
+  }
+
+  /* The banner is a subset of the promotion: in the window, has an offer,
+     and not switched off for this service. */
+  function promoBannerFor(serviceId) {
+    if (!promoFor(serviceId)) return null;
+    if ((PROMO.bannerOff || []).indexOf(serviceId) > -1) return null;
     return PROMO.byService[serviceId];
   }
 
@@ -2468,7 +2483,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
       /* The seasonal banner belongs on the first screen, whatever that screen
          happens to be. Windows asks the window count first, roofing asks for
          the address, so it is mounted here rather than inside one renderer. */
-      if (state.index === 0 && promoFor(serviceId)) {
+      if (state.index === 0 && promoBannerFor(serviceId)) {
         // Six flakes rather than a field of them: enough to read as snow at a
         // glance, few enough not to fight the headline sitting over it.
         const flakes = '<span class="rfx-snow" aria-hidden="true">' +
