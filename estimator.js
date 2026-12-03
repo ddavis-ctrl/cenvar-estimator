@@ -2341,9 +2341,12 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
     return "";
   };
 
+  /* dataLayer only. GTM owns delivery to GA4 and Meta. The direct gtag()
+     call was removed on 3 Dec 2026: with GTM tags in place every event
+     reached GA4 twice, and the gtag copy carried no step_index/step_kind,
+     which is what produced the (not set) rows in the step report. */
   function track(name, params) {
     try {
-      if (typeof window.gtag === "function") window.gtag("event", name, params || {});
       window.dataLayer = window.dataLayer || [];
       window.dataLayer.push(Object.assign({ event: name }, params || {}));
     } catch (e) {}
