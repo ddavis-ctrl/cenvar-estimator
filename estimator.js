@@ -969,18 +969,16 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         details: "estimator_details",
         attributionSource: "attribution_source",
 
-      /* Ad-level attribution. Restored 1 Dec 2026 after a deploy on 18 Nov
-         dropped the block added on 11 Nov. Without these, utm_term (ad set)
-         and utm_content (ad) never reach HubSpot and creative-level reporting
-         is impossible. NOTE: there is no utm_id property in this portal, so
-         the campaign ID is deliberately not sent; adding an unknown property
-         name fails the whole submission. */
-      utmSource:   "utm_source",
-      utmMedium:   "utm_medium",
-      utmCampaign: "utm_campaign",
-      utmTerm:     "utm_term",
-      utmContent:  "utm_content",
-      fbclid:      "fbclid"
+      /* Ad-level attribution, restored 3 Dec 2026 to Chase's original targets.
+         These four are hidden fields on "Estimator Form (EMBED)". The Forms API
+         silently DROPS any field that is not on the form, so writing to the
+         standard utm_* properties (as the 1 Dec rebuild did) created leads with
+         no ad data and no error. Populated on every lead up to 17 Nov 2026,
+         blank from the 18 Nov deploy until this fix. */
+      adSet:          "estimator_ad_set",        // utm_term
+      adId:           "estimator_ad_id",         // utm_content
+      adCampaign:     "estimator_campaign",      // utm_campaign
+      submissionDate: "estimator_submission_date"
       }
     },
     google: {
@@ -3112,13 +3110,13 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         } catch (e) {}
         const q = new URLSearchParams(window.location.search);
         const pick = (k) => String(sig[k] || q.get(k) || "").trim();
+        // HubSpot date property: midnight UTC of the submitter's calendar day.
+        const d = new Date();
         return {
-          utm_source:   pick("utm_source"),
-          utm_medium:   pick("utm_medium"),
-          utm_campaign: pick("utm_campaign"),
-          utm_term:     pick("utm_term"),
-          utm_content:  pick("utm_content"),
-          fbclid:       pick("fbclid")
+          ad_set:   pick("utm_term"),
+          ad_id:    pick("utm_content"),
+          campaign: pick("utm_campaign"),
+          date:     String(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
         };
       })();
 
@@ -3137,12 +3135,10 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
           : (r ? String(round(r.high)) : "")],
         [P.details, details],
         [P.attributionSource, attrSrc],
-        [P.utmSource, adAttr.utm_source],
-        [P.utmMedium, adAttr.utm_medium],
-        [P.utmCampaign, adAttr.utm_campaign],
-        [P.utmTerm, adAttr.utm_term],
-        [P.utmContent, adAttr.utm_content],
-        [P.fbclid, adAttr.fbclid]
+        [P.adSet, adAttr.ad_set],
+        [P.adId, adAttr.ad_id],
+        [P.adCampaign, adAttr.campaign],
+        [P.submissionDate, adAttr.date]
       ].filter((p) => p[0] && p[1]);
 
 
