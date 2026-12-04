@@ -975,10 +975,15 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
          standard utm_* properties (as the 1 Dec rebuild did) created leads with
          no ad data and no error. Populated on every lead up to 17 Nov 2026,
          blank from the 18 Nov deploy until this fix. */
-      adSet:          "estimator_ad_set",        // utm_term
-      adId:           "estimator_ad_id",         // utm_content
+      adSet:          "estimator_ad_set",        // Meta only: utm_term = ad set ID
+      adId:           "estimator_ad_id",         // utm_content (Meta ad / Google ad)
       adCampaign:     "estimator_campaign",      // utm_campaign
-      submissionDate: "estimator_submission_date"
+      submissionDate: "estimator_submission_date",
+      /* Google and Bing only. Must also be hidden fields on the form, or the
+         Forms API drops them without an error. */
+      adGroup:        "estimator_ad_group",      // utm_adgroup
+      keyword:        "estimator_keyword",       // utm_term
+      matchType:      "estimator_match_type"     // utm_matchtype
       }
     },
     google: {
@@ -3081,43 +3086,79 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
           : (r ? "\nEstimate: " + money(r.low) + " to " + money(r.high) + (r.plus ? "+" : "")
                : "\nEstimate: not priced online, needs a call"));
 
-      const attrSrc = (function () {
-        const svc = S.label || "Estimator";
-        let sig = {};
+      /* One attribution read for both the channel label and the ad fields.
+         Source order, so a fresh click is never overwritten by an older one:
+           1. cvr_landing (sessionStorage): what this session's landing URL
+              actually carried, saved by the site-wide cvr_attr script (V4)
+              before it re-appends stored values to the URL.
+           2. The current URL, when it carries any click ID or utm value.
+              Without V4 this is the only way to see a fresh click.
+           3. The cvr_attr cookie (30 days), for a visitor who reached the
+              estimator on a later page with nothing in the URL.
+         The whole set comes from ONE source; values are never mixed across
+         sources, so a campaign ID cannot pair with another visit's click ID. */
+      const attr = (function () {
+        const KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_content",
+          "utm_term", "utm_adgroup", "utm_matchtype",
+          "gclid", "gbraid", "wbraid", "fbclid", "msclkid", "microsoft_click_id"];
+        const clean = (o) => {
+          const r = {};
+          KEYS.forEach((k) => { const v = o && o[k] != null ? String(o[k]).trim() : ""; if (v) r[k] = v; });
+          if (r.microsoft_click_id && !r.msclkid) r.msclkid = r.microsoft_click_id;
+          return r;
+        };
+        let landing = {};
+        try { landing = clean(JSON.parse(sessionStorage.getItem("cvr_landing") || "{}")); } catch (e) {}
+        if (Object.keys(landing).length) return landing;
+        const q = new URLSearchParams(window.location.search), u = {};
+        KEYS.forEach((k) => { if (q.get(k)) u[k] = q.get(k); });
+        const fromUrl = clean(u);
+        if (Object.keys(fromUrl).length) return fromUrl;
         try {
-          const m = document.cookie.match(/(?:^|;\s*)cenvar_attr=([^;]+)/);
-          if (m) sig = JSON.parse(decodeURIComponent(m[1]));
+          const m = document.cookie.match(/(?:^|;\s*)cvr_attr=([^;]+)/);
+          if (m) return clean(JSON.parse(decodeURIComponent(m[1])));
         } catch (e) {}
-        const q = new URLSearchParams(window.location.search);
-        const g = (k) => String(sig[k] || q.get(k) || "").toLowerCase();
-        const us = g("utm_source"), um = g("utm_medium");
-        const meta = !!g("fbclid") || /facebook|fb|meta|instagram|ig/.test(us) || /paid.?social/.test(um);
-        const gads = !!(g("gclid") || g("gbraid") || g("wbraid")) || (/google|adwords/.test(us) && /cpc|ppc|paid/.test(um));
-        const bing = !!g("msclkid") || /bing|microsoft/.test(us);
-        const channel = meta ? "Meta" : gads ? "Google Ads" : bing ? "Bing Paid Ads" : null;
-        return channel ? channel + " - Cenvar Estimator - " + svc : "";
+        return {};
       })();
 
+      /* Channel decides which fields get written. Click IDs are the strongest
+         signal. If an old cookie still holds two (V3 kept them independently),
+         utm_source breaks the tie. */
+      const channel = (function () {
+        const src = (attr.utm_source || "").toLowerCase(), med = (attr.utm_medium || "").toLowerCase();
+        const gClick = !!(attr.gclid || attr.gbraid || attr.wbraid);
+        const fClick = !!attr.fbclid, bClick = !!attr.msclkid;
+        const gSrc = /google|adwords/.test(src) && /cpc|ppc|paid/.test(med);
+        const fSrc = /facebook|fb|meta|instagram|ig/.test(src) || /paid.?social/.test(med);
+        const bSrc = /bing|microsoft/.test(src);
+        if (gClick + fClick + bClick > 1) {
+          if (gSrc) return "google"; if (fSrc) return "meta"; if (bSrc) return "bing";
+        }
+        if (gClick) return "google"; if (fClick) return "meta"; if (bClick) return "bing";
+        if (gSrc) return "google"; if (fSrc) return "meta"; if (bSrc) return "bing";
+        return "";
+      })();
 
-      /* Same precedence as the channel logic above: the cenvar_attr cookie
-         wins over live URL parameters, so first touch survives internal
-         navigation. Only non-empty values are sent. */
+      const attrSrc = (function () {
+        const svc = S.label || "Estimator";
+        const name = { meta: "Meta", google: "Google Ads", bing: "Bing Paid Ads" }[channel];
+        return name ? name + " - Cenvar Estimator - " + svc : "";
+      })();
+
       const adAttr = (function () {
-        let sig = {};
-        try {
-          const m = document.cookie.match(/(?:^|;\s*)cenvar_attr=([^;]+)/);
-          if (m) sig = JSON.parse(decodeURIComponent(m[1]));
-        } catch (e) {}
-        const q = new URLSearchParams(window.location.search);
-        const pick = (k) => String(sig[k] || q.get(k) || "").trim();
-        // HubSpot date property: midnight UTC of the submitter's calendar day.
-        const d = new Date();
-        return {
-          ad_set:   pick("utm_term"),
-          ad_id:    pick("utm_content"),
-          campaign: pick("utm_campaign"),
+        const d = new Date();   // HubSpot date property: midnight UTC of the submitter's day
+        const base = {
+          campaign: attr.utm_campaign || "",
+          ad_id:    attr.utm_content || "",
           date:     String(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
         };
+        if (channel === "google" || channel === "bing") {
+          // Search: keyword, ad group and match type get their own fields; ad set stays empty.
+          return Object.assign(base, { ad_set: "", keyword: attr.utm_term || "",
+            ad_group: attr.utm_adgroup || "", match_type: attr.utm_matchtype || "" });
+        }
+        // Meta and everything else: unchanged from before, utm_term is the ad set.
+        return Object.assign(base, { ad_set: attr.utm_term || "", keyword: "", ad_group: "", match_type: "" });
       })();
 
       const pairs = [
@@ -3138,7 +3179,10 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         [P.adSet, adAttr.ad_set],
         [P.adId, adAttr.ad_id],
         [P.adCampaign, adAttr.campaign],
-        [P.submissionDate, adAttr.date]
+        [P.submissionDate, adAttr.date],
+        [P.adGroup, adAttr.ad_group],
+        [P.keyword, adAttr.keyword],
+        [P.matchType, adAttr.match_type]
       ].filter((p) => p[0] && p[1]);
 
 
