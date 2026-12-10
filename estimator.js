@@ -960,7 +960,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
       properties: {
         firstName: "firstname", lastName: "lastname",
         email: "email", phone: "phone",
-        address: "address", zip: "zip",
+        address: "address", city: "city", state: "state", zip: "zip",
         // Prefixed so they are obviously this funnel's fields. The portal
         // already has several overlapping service/roof properties; adding
         // unprefixed ones would make that worse.
@@ -2334,6 +2334,48 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
     return { ok: true, digits: d };
   }
 
+  /* E.164 for HubSpot ("+14345551234"). Input is the 10 digits checkPhone()
+     already validated; anything else returns "" so a bad number is never sent
+     in a format that looks valid. */
+  const e164 = (digits) => /^\d{10}$/.test(String(digits || "")) ? "+1" + digits : "";
+
+  /* State from the first three ZIP digits (USPS ranges). Used for manual
+     entry, where we only ask for street, city and ZIP, and as a fallback when
+     Google returns no state component. */
+  const ZIP3_STATE = [
+    [5,5,"NY"],[6,9,"PR"],[10,27,"MA"],[28,29,"RI"],[30,38,"NH"],[39,49,"ME"],[50,54,"VT"],
+    [55,55,"MA"],[56,59,"VT"],[60,69,"CT"],[70,89,"NJ"],[100,149,"NY"],[150,196,"PA"],
+    [197,199,"DE"],[200,200,"DC"],[201,201,"VA"],[202,205,"DC"],[206,219,"MD"],[220,246,"VA"],
+    [247,268,"WV"],[270,289,"NC"],[290,299,"SC"],[300,319,"GA"],[320,349,"FL"],[350,369,"AL"],
+    [370,385,"TN"],[386,397,"MS"],[398,399,"GA"],[400,427,"KY"],[430,459,"OH"],[460,479,"IN"],
+    [480,499,"MI"],[500,528,"IA"],[530,549,"WI"],[550,567,"MN"],[569,569,"DC"],[570,577,"SD"],
+    [580,588,"ND"],[590,599,"MT"],[600,629,"IL"],[630,658,"MO"],[660,679,"KS"],[680,693,"NE"],
+    [700,714,"LA"],[716,729,"AR"],[730,749,"OK"],[750,799,"TX"],[800,816,"CO"],[820,831,"WY"],
+    [832,838,"ID"],[840,847,"UT"],[850,865,"AZ"],[870,884,"NM"],[885,885,"TX"],[889,898,"NV"],
+    [900,961,"CA"],[967,968,"HI"],[970,979,"OR"],[980,994,"WA"],[995,999,"AK"]
+  ];
+  const stateFromZip = (zip) => {
+    const m = /^(\d{3})\d{2}$/.exec(String(zip || "").trim());
+    if (!m) return "";
+    const n = +m[1];
+    const hit = ZIP3_STATE.filter((r) => n >= r[0] && n <= r[1])[0];
+    return hit ? hit[2] : "";
+  };
+
+  /* Last-resort split of a Google formatted address,
+     "900 Church St, Lynchburg, VA 24504, USA" -> street / city / state / zip. */
+  const splitAddress = (addr) => {
+    const parts = String(addr || "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length && /^(usa|united states)$/i.test(parts[parts.length - 1])) parts.pop();
+    const out = { street: "", city: "", state: "", zip: "" };
+    if (!parts.length) return out;
+    const last = /^([A-Z]{2})\s+(\d{5})(?:-\d{4})?$/.exec(parts[parts.length - 1]);
+    if (last) { out.state = last[1]; out.zip = last[2]; parts.pop(); }
+    if (parts.length > 1) out.city = parts.pop();
+    out.street = parts.join(", ");
+    return out;
+  };
+
   const prettyPhone = (raw) => {
     let d = String(raw || "").replace(/\D/g, "");
     if (d.length === 11 && d[0] === "1") d = d.slice(1);
@@ -2412,7 +2454,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
     if (!S) return;
 
     const state = {
-      answers: {}, place: { address: "", zip: "", lat: null, lng: null },
+      answers: {}, place: { address: "", street: "", city: "", state: "", zip: "", lat: null, lng: null },
       contact: {}, index: 0, result: null, sent: false,
       // Every option they price, in order. Kept so the rep sees all of them
       // rather than only the last, and so the customer can compare without
@@ -2674,6 +2716,21 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
       }
       drawPhoto();
 
+      /* Google address components -> HubSpot street / city / state / zip.
+         Rural Virginia addresses often have no "locality", so fall back
+         through the other place types Google uses for the mailing town. */
+      function addrParts(pick) {
+        const street = [pick("street_number"), pick("route")].filter(Boolean).join(" ");
+        const unit = pick("subpremise");
+        return {
+          street: street ? street + (unit ? " #" + unit : "") : "",
+          city: pick("locality") || pick("postal_town") || pick("sublocality_level_1") ||
+                pick("sublocality") || pick("administrative_area_level_3") || pick("neighborhood"),
+          state: pick("administrative_area_level_1"),
+          zip: pick("postal_code")
+        };
+      }
+
       function toManual(reason) {
         P.mode = "manual";
         P.lat = null; P.lng = null; P.confirmed = false;
@@ -2682,18 +2739,22 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
           // They said the photo is not their home, so everything Google gave
           // us is wrong, including the postal code. Start clean rather than
           // letting a wrong ZIP ride along with a corrected street.
-          P.address = ""; P.street = ""; P.city = ""; P.zip = "";
+          P.address = ""; P.street = ""; P.city = ""; P.state = ""; P.zip = "";
         } else if (P.address && !P.street) {
           // Came here before selecting anything: keep whatever was typed.
-          P.street = P.address; P.zip = "";
+          P.street = P.address; P.city = ""; P.state = ""; P.zip = "";
         }
         render();
       }
 
-      function accept(addr, lat, lng, zip, city) {
+      function accept(addr, lat, lng, parts) {
+        const g = parts || {}, f = splitAddress(addr);
         P.address = addr || "";
         P.lat = lat; P.lng = lng;
-        P.zip = zip || ""; P.city = city || "";
+        P.street = g.street || f.street;
+        P.city   = g.city   || f.city;
+        P.zip    = g.zip    || f.zip;
+        P.state  = g.state  || f.state || stateFromZip(P.zip);
         P.confirmed = false;
         P.mode = "confirm";
         render();
@@ -2706,8 +2767,9 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
           P.street = st.value.trim();
           P.city   = ci.value.trim();
           P.zip    = zp.value.trim();
+          P.state  = stateFromZip(P.zip);
           P.address = [P.street, P.city].filter(Boolean).join(", ") +
-                      (P.zip ? " " + P.zip : "");
+                      ((P.state || P.zip) ? ", " + [P.state, P.zip].filter(Boolean).join(" ") : "");
           nextBtn.disabled = !(P.street.length >= 5 && /^\d{5}$/.test(P.zip));
         };
         [st, ci, zp].forEach((el) => el.addEventListener("input", sync));
@@ -2769,7 +2831,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
                   const c = comps.filter((x) => (x.types || []).indexOf(type) > -1)[0];
                   return c ? (c.shortText || c.longText) : "";
                 };
-                accept(place.formattedAddress, lat, lng, pick("postal_code"), pick("locality"));
+                accept(place.formattedAddress, lat, lng, addrParts(pick));
               })
               .catch(() => toManual("failed"));
           });
@@ -2788,8 +2850,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
               return c ? c.short_name : "";
             };
             accept(p.formatted_address || input.value,
-              p.geometry.location.lat(), p.geometry.location.lng(),
-              pick("postal_code"), pick("locality"));
+              p.geometry.location.lat(), p.geometry.location.lng(), addrParts(pick));
           });
         } else {
           toManual("failed");
@@ -3163,8 +3224,12 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
 
       const pairs = [
         [P.firstName, parts[0]], [P.lastName, parts.slice(1).join(" ")],
-        [P.email, c.email], [P.phone, c.phoneDigits || c.phone],
-        [P.address, state.place.address], [P.zip, state.place.zip],
+        [P.email, c.email], [P.phone, e164(c.phoneDigits) || c.phone],
+        // Street only in "address". The full one-line address still goes in
+        // estimator_details for the rep.
+        [P.address, state.place.street || splitAddress(state.place.address).street || state.place.address],
+        [P.city, state.place.city], [P.state, state.place.state || stateFromZip(state.place.zip)],
+        [P.zip, state.place.zip],
         [P.service, S.label],
         // Span every option, so filtering on job size catches the largest thing
         // they considered rather than whichever they happened to view last.
@@ -3930,8 +3995,8 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         state.result = S.price(state.answers);
         nextBtn.disabled = true; nextBtn.textContent = "Sending…";
         q(".rfx-form-err").hidden = true;
-        // Send digits only. HubSpot keys on email, but the call centre dials
-        // the phone, so it should arrive clean rather than as typed.
+        // Validate and keep the 10 digits; submitLead() sends them as E.164
+        // (+1XXXXXXXXXX) so HubSpot and the dialer get one consistent format.
         const pc = checkPhone(state.contact.phone);
         if (pc.ok) state.contact.phoneDigits = pc.digits;
         submitLead().then(() => {
