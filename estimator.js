@@ -2376,6 +2376,47 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
     return out;
   };
 
+  /* Height of whatever is pinned to the top of the window (the lander's
+     sticky nav bar). Measured live because it differs by page and by
+     breakpoint, and a scroll target that ignores it parks the question
+     underneath the bar. */
+  function pinnedTopOffset() {
+    let bottom = 0;
+    const xs = [Math.round(window.innerWidth / 2), 12, window.innerWidth - 12];
+    xs.forEach((x) => {
+      (document.elementsFromPoint ? document.elementsFromPoint(x, 2) : []).forEach((el) => {
+        if (el.closest && el.closest(".rfx-mount")) return;
+        let n = el;
+        while (n && n !== document.body && n !== document.documentElement) {
+          const pos = getComputedStyle(n).position;
+          if (pos === "fixed" || pos === "sticky") {
+            const r = n.getBoundingClientRect();
+            if (r.top <= 2 && r.height < window.innerHeight * 0.4) bottom = Math.max(bottom, r.bottom);
+            break;
+          }
+          n = n.parentElement;
+        }
+      });
+    });
+    return Math.max(0, Math.round(bottom));
+  }
+
+  /* Scroll the window to y. Smooth where it works; then check, because iOS
+     cancels a smooth scroll that starts while the page is still moving from
+     the tap (momentum), which left people looking at the bottom of the
+     previous answer list instead of the next question. */
+  function scrollWindowTo(y, smooth) {
+    y = Math.max(0, Math.round(y));
+    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    try { window.scrollTo({ top: y, behavior: smooth && !reduce ? "smooth" : "auto" }); }
+    catch (e) { window.scrollTo(0, y); }
+    setTimeout(() => {
+      if (Math.abs((window.pageYOffset || 0) - y) > 24) {
+        try { window.scrollTo({ top: y, behavior: "auto" }); } catch (e) { window.scrollTo(0, y); }
+      }
+    }, 450);
+  }
+
   const prettyPhone = (raw) => {
     let d = String(raw || "").replace(/\D/g, "");
     if (d.length === 11 && d[0] === "1") d = d.slice(1);
@@ -2497,6 +2538,31 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
       '</div>';
 
     const q = (sel) => root.querySelector(sel);
+
+    /* After every step change, bring the top of the estimator (progress bar,
+       picture, question) back under the sticky nav. If the picture is tall
+       enough to push the question below mid-screen, line up on the question
+       instead. Runs after layout so the new screen's heights are real. */
+    function scrollToStep() {
+      const go = () => {
+        const off = pinnedTopOffset() + 8;
+        const shell = q(".rfx-shell") || root;
+        let y = shell.getBoundingClientRect().top + window.pageYOffset - off;
+        const h = q(".rfx-h");
+        if (h) {
+          const hr = h.getBoundingClientRect();
+          const hBottom = hr.bottom + window.pageYOffset;
+          if (hBottom - y > window.innerHeight * 0.55) {
+            y = hr.top + window.pageYOffset - off - 40;
+          }
+        }
+        // Already in place (first screen, short pages): leave it alone.
+        if (Math.abs(window.pageYOffset - y) < 4) return;
+        scrollWindowTo(y, true);
+      };
+      if (window.requestAnimationFrame) requestAnimationFrame(() => requestAnimationFrame(go));
+      else setTimeout(go, 0);
+    }
     const courses = q(".rfx-courses"), stage = q(".rfx-stage"), nav = q(".rfx-nav");
     const backBtn = q(".rfx-back"), nextBtn = q(".rfx-next");
 
@@ -2806,6 +2872,30 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         nextBtn.disabled = true;   // a typed string is not a confirmed address
       });
       nextBtn.disabled = true;
+
+      /* Phones: when the address box gets focus, the keyboard takes the
+         bottom half of the screen and the browser shoves the page around.
+         Google's suggestion list then lands above the visible area or under
+         the sticky nav. Park the field just below the nav, once on focus and
+         again when the keyboard finishes opening, so the list drops into
+         the space under it. */
+      let lastAlign = 0;
+      const alignField = () => {
+        const field = slot.closest(".rfx-field") || slot;
+        const y = field.getBoundingClientRect().top + window.pageYOffset - pinnedTopOffset() - 8;
+        if (Math.abs(window.pageYOffset - y) > 8) scrollWindowTo(y, false);
+      };
+      const onFieldFocus = () => {
+        lastAlign = Date.now();
+        setTimeout(alignField, 60);
+        setTimeout(alignField, 350);
+      };
+      slot.addEventListener("focusin", onFieldFocus);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", () => {
+          if (Date.now() - lastAlign < 1500) alignField();
+        });
+      }
 
       loadMaps().then(() => google.maps.importLibrary("places")).then((places) => {
         if (places.PlaceAutocompleteElement) {
@@ -3446,7 +3536,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
            true, so index 0 is the first question. */
         state.index = 0;
         render();
-        window.scrollTo({ top: root.offsetTop - 20, behavior: "smooth" });
+        scrollToStep();
       });
     }
 
@@ -3986,7 +4076,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
       }
       if (state.index < totalSteps() - 1) {
         state.index++; render();
-        window.scrollTo({ top: root.offsetTop - 20, behavior: "smooth" });
+        scrollToStep();
       }
     }
 
@@ -4010,7 +4100,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
           /* state.sent just changed, so screens() is now shorter. Jump to the
              end rather than incrementing into a stale index. */
           state.index = totalSteps() - 1; render();
-          window.scrollTo({ top: root.offsetTop - 20, behavior: "smooth" });
+          scrollToStep();
         }).catch(() => {
           nextBtn.disabled = false; nextBtn.textContent = "See my price";
           const e = q(".rfx-form-err");
@@ -4022,7 +4112,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
     }
 
     nextBtn.addEventListener("click", goNext);
-    backBtn.addEventListener("click", () => { if (state.index > 0) { state.index--; render(); } });
+    backBtn.addEventListener("click", () => { if (state.index > 0) { state.index--; render(); scrollToStep(); } });
 
     render();
     track("estimator_start", { service: serviceId });
