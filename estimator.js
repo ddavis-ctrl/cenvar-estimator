@@ -75,6 +75,8 @@ letter-spacing:-.021em;line-height:1.13;margin-bottom:8px}
 .rfx-options.rfx-two{grid-template-columns:repeat(2,1fr)}
 .rfx-options.rfx-three{grid-template-columns:repeat(3,1fr)}
 @media(max-width:520px){.rfx-options.rfx-two,.rfx-options.rfx-three{grid-template-columns:1fr}}
+.rfx-options.rfx-three.rfx-count{grid-template-columns:repeat(3,1fr)}
+.rfx-options.rfx-count .rfx-opt:last-child{grid-column:1/-1}
 .rfx-opt{display:flex;align-items:center;gap:14px;width:100%;text-align:left;
 font-family:var(--rfx-body);font-size:16px;color:var(--rfx-ink);background:var(--rfx-card);
 border:1px solid var(--rfx-line);border-left:4px solid var(--rfx-accent);border-radius:var(--rfx-radius-card);
@@ -431,7 +433,18 @@ color:var(--rfx-mute);margin-bottom:8px}
 border:0;padding:0;text-decoration:underline;cursor:pointer}
 .rfx-fix-btn:hover{color:var(--rfx-ink)}
 
-.rfx-ac gmp-place-autocomplete{width:100%;display:block}
+.rfx-ac{position:relative}
+.rfx .rfx-say{margin:14px 0 0;padding:14px 16px;border-radius:12px;background:#fff7e0;
+border:1px solid #f1d58a;color:var(--rfx-ink);font-size:15px;line-height:1.4}
+.rfx-sugg{list-style:none;margin:6px 0 0;padding:4px 0;background:#fff;border:1px solid var(--rfx-line);
+border-radius:12px;box-shadow:0 10px 28px rgba(0,0,0,.14);position:relative;z-index:5}
+.rfx-sugg-item{display:flex;flex-direction:column;gap:2px;padding:12px 14px;cursor:pointer;
+font-family:var(--rfx-body);color:var(--rfx-ink);line-height:1.25}
+.rfx-sugg-item+.rfx-sugg-item{border-top:1px solid var(--rfx-line)}
+.rfx-sugg-item.is-active,.rfx-sugg-item:hover{background:rgba(0,0,0,.05)}
+.rfx-sugg-main{font-size:16px;font-weight:600}
+.rfx-sugg-sub{font-size:13px;color:var(--rfx-mute)}
+.rfx-sugg-by{padding:6px 14px 4px;font-size:11px;color:var(--rfx-mute);text-align:right}
 .rfx-linkish{font:inherit;font-size:14px;color:var(--rfx-mute);background:none;border:0;
 padding:0;margin-top:7px;text-decoration:underline;cursor:pointer}
 .rfx-linkish:hover{color:var(--rfx-ink)}
@@ -1825,16 +1838,53 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
       // Nothing about this is shown to the customer. They see one accurate
       // total and, if they configured more than one door, a per-door split of
       // that total. No discount is mentioned or implied anywhere.
-      MULTI: { max: 6, repeatDoorFactor: 0.70 },
+      MULTI: { max: 5, repeatDoorFactor: 0.70 },
+
+      // No address step: the photo adds nothing for a door, so doors asks for
+      // ZIP (required) and street (optional) on the contact screen instead.
+      noAddress: true,
+
+      // How many doors the customer said, capped at MULTI.max. "more" means
+      // they have more than we estimate; we price the first MULTI.max and
+      // flag the lead so the rep adds the rest.
+      doorCount(a) {
+        const v = a.count;
+        if (v === "more") return this.MULTI.max;
+        const n = Number(v);
+        return n >= 1 ? Math.min(n, this.MULTI.max) : 0;
+      },
+
+      // True once door 1 is fully answered and they said the rest match it.
+      sameAsFirst(a) { return this.doorCount(a) > 1 && a.same === "yes"; },
+
+      detailsNote(a) {
+        const lines = [];
+        if (a.count === "more") lines.push("Customer has MORE than " + this.MULTI.max +
+          " doors. Only the first " + this.MULTI.max + " are in this estimate.");
+        if (this.sameAsFirst(a)) lines.push("All doors the same as door 1");
+        return lines.join("\n");
+      },
 
       questionsFor(a) {
         const M = this.MULTI, out = [];
-        // Only number the doors once there is more than one; a single-door
-        // quote should not say "Door 1" for no reason.
-        const multi = !!a["d1_type"];
-        for (let i = 0; i < M.max; i++) {
+        out.push({
+          id: "count", cols: "count",
+          heading: "How many doors are you replacing?",
+          options: [
+            { v: "1", t: "1" }, { v: "2", t: "2" }, { v: "3", t: "3" },
+            { v: "4", t: "4" }, { v: "5", t: "5" },
+            { v: "more", t: "More than " + M.max,
+              say: "Whoa, that's a lot of doors! You're getting into bulk territory. " +
+                   "We'll estimate your first " + M.max + " here, and a rep will happily " +
+                   "price the rest when you talk." } ]
+        });
+        const n = this.doorCount(a);
+        if (!n) return out;
+
+        for (let i = 0; i < n; i++) {
           const p = "d" + i + "_";
-          const nth = (i === 0 && !multi) ? "" : "Door " + (i + 1);
+          // Only number the doors when there is more than one.
+          const nth = n > 1 ? "Door " + (i + 1) + " of " + n : "";
 
           out.push({
             id: p + "type", kicker: nth, cols: 1,
@@ -1850,16 +1900,18 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
           branch.forEach((q) => out.push(Object.assign({}, q, { id: p + q.id, kicker: nth })));
           if (!branch.every((q) => a[p + q.id] != null)) return out;
 
-          if (i < M.max - 1) {
+          // The shortcut: matching front and back doors are common, so one
+          // answer can finish the whole job.
+          if (i === 0 && n > 1) {
             out.push({
-              id: p + "more", kicker: nth, cols: 2, nav: true,
-              heading: i === 0 ? "Replacing any other doors?"
-                               : "Any more doors after that?",
+              id: "same", kicker: "", cols: 1,
+              heading: n === 2 ? "Is the other door the same as this one?"
+                               : "Are the other " + (n - 1) + " doors the same as this one?",
               options: [
-                { v: "yes", t: "Yes, add another" },
-                { v: "no",  t: "No, that is everything" } ]
+                { v: "yes", t: n === 2 ? "Yes, same door" : "Yes, all the same" },
+                { v: "no",  t: "No, they are different" } ]
             });
-            if (a[p + "more"] !== "yes") return out;
+            if (a.same == null || a.same === "yes") return out;
           }
         }
         return out;
@@ -1925,13 +1977,23 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
 
       // Pull the per-door answer sets back out of the flat answers object.
       doorsFrom(a) {
-        const out = [];
-        for (let i = 0; i < this.MULTI.max; i++) {
+        const out = [], n = this.doorCount(a);
+        const read = (i) => {
           const p = "d" + i + "_";
-          if (!a[p + "type"]) break;
+          if (!a[p + "type"]) return null;
           const c = { type: a[p + "type"] };
           ["material", "glass", "surround", "hardware", "panels", "series"]
             .forEach((k) => { if (a[p + k] != null) c[k] = a[p + k]; });
+          return c;
+        };
+        if (this.sameAsFirst(a)) {
+          const first = read(0);
+          if (first) for (let i = 0; i < n; i++) out.push(Object.assign({}, first));
+          return out;
+        }
+        for (let i = 0; i < n; i++) {
+          const c = read(i);
+          if (!c) break;
           out.push(c);
         }
         return out;
@@ -2512,7 +2574,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
     function screens() {
       const qs = questions();
       const at = S.addressAfter || 0;        // 0 = address first, the default
-      const wantAddr = !state.sent;          // re-price never re-asks
+      const wantAddr = !state.sent && !S.noAddress;   // re-price never re-asks
       const out = [];
       qs.forEach((qq, i) => {
         if (i === at && wantAddr) out.push({ k: "address" });
@@ -2856,6 +2918,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
           P.confirmed = true;
           Array.from(box.children).forEach((c) => c.classList.toggle("is-on", c === b));
           nextBtn.disabled = false;
+          autoAdvance();
         });
         nextBtn.disabled = !P.confirmed;
         return;
@@ -2898,19 +2961,65 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
       }
 
       loadMaps().then(() => google.maps.importLibrary("places")).then((places) => {
-        if (places.PlaceAutocompleteElement) {
-          const ac = new places.PlaceAutocompleteElement({
-            includedRegionCodes: ["us"],
-            includedPrimaryTypes: ["street_address", "premise", "subpremise"]
-          });
-          ac.style.width = "100%";
-          slot.innerHTML = "";
-          slot.appendChild(ac);
+        if (places.AutocompleteSuggestion) {
+          /* Our own input and list instead of Google's widget. The widget opens
+             a full-screen overlay on phones that hides the page and fights the
+             keyboard; this list drops straight under the field. Same data and
+             same session billing as the widget (one session per address). */
           manualWrap.hidden = false;
-          ac.addEventListener("gmp-select", (ev) => {
-            const pred = ev.placePrediction;
-            if (!pred) return;
-            const place = pred.toPlace();
+          const list = document.createElement("ul");
+          list.className = "rfx-sugg"; list.setAttribute("role", "listbox"); list.hidden = true;
+          list.id = "rfxSugg_" + serviceId;
+          slot.appendChild(list);
+          input.setAttribute("role", "combobox");
+          input.setAttribute("aria-autocomplete", "list");
+          input.setAttribute("aria-controls", list.id);
+          input.setAttribute("aria-expanded", "false");
+          input.setAttribute("autocomplete", "off");
+
+          let token = new places.AutocompleteSessionToken();
+          let items = [], active = -1, seq = 0, timer = null, picking = false;
+
+          const close = () => {
+            list.hidden = true; list.innerHTML = ""; items = []; active = -1;
+            input.setAttribute("aria-expanded", "false");
+          };
+          const paint = () => {
+            if (!items.length) { close(); return; }
+            list.innerHTML = items.map((s, i) => {
+              const p = s.placePrediction;
+              const main = p.mainText ? p.mainText.text : (p.text ? p.text.text : "");
+              const sub = p.secondaryText ? p.secondaryText.text : "";
+              return '<li role="option" class="rfx-sugg-item' + (i === active ? " is-active" : "") +
+                '" data-i="' + i + '" aria-selected="' + (i === active) + '">' +
+                '<span class="rfx-sugg-main">' + esc(main) + '</span>' +
+                (sub ? '<span class="rfx-sugg-sub">' + esc(sub.replace(/, USA$/, "")) + '</span>' : "") +
+                '</li>';
+            }).join("") + '<li class="rfx-sugg-by" aria-hidden="true">powered by Google</li>';
+            list.hidden = false;
+            input.setAttribute("aria-expanded", "true");
+          };
+          const lookup = (text) => {
+            const mine = ++seq;
+            places.AutocompleteSuggestion.fetchAutocompleteSuggestions({
+              input: text, sessionToken: token,
+              includedRegionCodes: ["us"],
+              includedPrimaryTypes: ["street_address", "premise", "subpremise"]
+            }).then((res) => {
+              if (mine !== seq || picking) return;
+              items = ((res && res.suggestions) || []).filter((s) => s.placePrediction).slice(0, 5);
+              active = -1; paint();
+            }).catch(() => { if (mine === seq) close(); });
+          };
+          const choose = (i) => {
+            const s = items[i];
+            if (!s) return;
+            picking = true;
+            const p = s.placePrediction;
+            input.value = p.text ? p.text.text : input.value;
+            close();
+            const place = p.toPlace();
+            token = new places.AutocompleteSessionToken();   // session ends at the pick
             place.fetchFields({ fields: ["formattedAddress", "location", "addressComponents"] })
               .then(() => {
                 const loc = place.location;
@@ -2924,7 +3033,31 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
                 accept(place.formattedAddress, lat, lng, addrParts(pick));
               })
               .catch(() => toManual("failed"));
+          };
+
+          input.addEventListener("input", () => {
+            picking = false;
+            clearTimeout(timer);
+            const v = input.value.trim();
+            if (v.length < 3) { seq++; close(); return; }
+            timer = setTimeout(() => lookup(v), 180);
           });
+          input.addEventListener("keydown", (e) => {
+            if (list.hidden || !items.length) return;
+            if (e.key === "ArrowDown") { e.preventDefault(); active = (active + 1) % items.length; paint(); }
+            else if (e.key === "ArrowUp") { e.preventDefault(); active = (active - 1 + items.length) % items.length; paint(); }
+            else if (e.key === "Enter") { e.preventDefault(); choose(active < 0 ? 0 : active); }
+            else if (e.key === "Escape") { close(); }
+          });
+          // pointerdown, not click: on phones the input loses focus (and the
+          // keyboard starts closing) before a click lands.
+          list.addEventListener("pointerdown", (e) => {
+            const li = e.target.closest(".rfx-sugg-item");
+            if (!li) return;
+            e.preventDefault();
+            choose(Number(li.dataset.i));
+          });
+          input.addEventListener("blur", () => setTimeout(() => { if (!picking) close(); }, 150));
 
         } else if (places.Autocomplete) {
           const ac = new places.Autocomplete(input, {
@@ -3016,7 +3149,8 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         return;
       }
 
-      const cls = qq.cols === 3 ? " rfx-three" : qq.cols === 2 ? " rfx-two" : "";
+      const cls = qq.cols === "count" ? " rfx-three rfx-count"
+                : qq.cols === 3 ? " rfx-three" : qq.cols === 2 ? " rfx-two" : "";
       stage.innerHTML = head + cap + '<div class="rfx-options' + cls + '">' +
         qq.options.map((o) =>
           '<button type="button" class="rfx-opt' + (state.answers[qq.id] === o.v ? " is-on" : "") +
@@ -3028,9 +3162,18 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
           '<span class="rfx-opt-body">' +
           '<span class="rfx-opt-title">' + esc(o.t) + '</span>' +
           (o.n ? '<span class="rfx-opt-note">' + esc(o.n) + '</span>' : "") +
-          '</span></button>').join("") + '</div>';
+          '</span></button>').join("") + '</div>' +
+        '<p class="rfx-say" hidden></p>';
 
       const box = q(".rfx-options");
+      const sayBox = q(".rfx-say");
+      const showSay = (v) => {
+        const o = qq.options.filter((x) => x.v === v)[0];
+        sayBox.hidden = !(o && o.say);
+        sayBox.textContent = o && o.say ? o.say : "";
+        return !!(o && o.say);
+      };
+      showSay(state.answers[qq.id]);
       box.addEventListener("click", (e) => {
         const b = e.target.closest(".rfx-opt");
         if (!b) return;
@@ -3038,6 +3181,14 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         state.answers[qq.id] = b.dataset.v;
         // Changing a door's type invalidates that door's remaining answers and
         // every door configured after it.
+        if (qq.id === "count" && prev !== b.dataset.v) {
+          delete state.answers.same;
+          const keep = S.doorCount ? S.doorCount(Object.assign({}, state.answers)) : 99;
+          Object.keys(state.answers).forEach((k) => {
+            const mm = /^d(\d+)_/.exec(k);
+            if (mm && Number(mm[1]) >= keep) delete state.answers[k];
+          });
+        }
         const m = /^d(\d+)_type$/.exec(qq.id);
         if (m && prev && prev !== b.dataset.v) {
           const from = Number(m[1]);
@@ -3050,16 +3201,41 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         }
         Array.from(box.children).forEach((c) => c.classList.toggle("is-on", c === b));
         nextBtn.disabled = false;
+        // An option with a message waits for Continue, so the message is read.
+        if (!showSay(b.dataset.v)) autoAdvance();
       });
       nextBtn.disabled = state.answers[qq.id] == null;
     }
 
+    /* One tap answers and moves on. The short pause lets the tick show so the
+       choice registers before the screen changes; the token stops a double
+       tap (or a tap during the pause) from skipping a question. Continue
+       stays on screen for anyone coming back with an answer already picked. */
+    let advanceToken = 0;
+    function autoAdvance() {
+      const mine = ++advanceToken, at = state.index;
+      setTimeout(() => {
+        if (mine !== advanceToken || state.index !== at || nextBtn.disabled) return;
+        goNext();
+      }, 220);
+    }
+
     /* --- Contact --- */
-    const FIELDS = [
+    const BASE_FIELDS = [
       { k: "fullName", label: "Full name", type: "text" },
-      { k: "email",    label: "Email",     type: "email" },
+      { k: "email",    label: "Email (optional)", type: "email", optional: true },
       { k: "phone",    label: "Phone",     type: "tel" }
     ];
+
+    /* Services without the address step collect location here instead:
+       street optional (the rep can get it on the call), ZIP required for
+       routing and the service area. */
+    const FIELDS = S.noAddress ? BASE_FIELDS.concat([
+      { k: "street", label: "Street address (optional)", type: "text", optional: true,
+        attrs: ' autocomplete="street-address"' },
+      { k: "zip", label: "ZIP code", type: "text",
+        attrs: ' inputmode="numeric" maxlength="5" autocomplete="postal-code"' }
+    ]) : BASE_FIELDS;
 
     /* A blurred look at the real figure, sitting above the form. The price is
        already worked out by this point, so this is showing something that
@@ -3120,7 +3296,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
           '<div class="rfx-field"><label class="rfx-field-label" for="rfx_' + serviceId + "_" + f.k +
           '">' + f.label + '</label><input class="rfx-input" id="rfx_' + serviceId + "_" + f.k +
           '" type="' + f.type + '" value="' + esc(state.contact[f.k] || "") + '"' +
-          (f.k === "phone" ? ' inputmode="tel"' : "") + '>' +
+          (f.k === "phone" ? ' inputmode="tel"' : "") + (f.attrs || "") + '>' +
           '<p class="rfx-err" id="rfxErr_' + serviceId + "_" + f.k + '" hidden></p></div>').join("") +
         '<p class="rfx-fix" id="rfxFix_' + serviceId + '" hidden></p>' +
         '<p class="rfx-fine rfx-form-err" hidden style="color:var(--rfx-red)"></p>';
@@ -3194,10 +3370,11 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         const el = q("#rfx_" + serviceId + "_" + f.k), err = q("#rfxErr_" + serviceId + "_" + f.k);
         const v = (state.contact[f.k] || "").trim();
         let msg = "";
-        if (!v) msg = f.label + " is required.";
+        if (!v) msg = f.optional ? "" : f.label + " is required.";
         else if (f.k === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) msg = "Check the email address.";
         else if (f.k === "phone") { const p = checkPhone(v); if (!p.ok) msg = p.msg; }
         else if (f.k === "fullName" && v.split(/\s+/).length < 2) msg = "First and last name, please.";
+        else if (f.k === "zip" && !/^\d{5}$/.test(v)) msg = "Enter your 5 digit ZIP code.";
         err.hidden = !msg; err.textContent = msg;
         el.classList.toggle("is-bad", !!msg);
         if (msg) ok = false;
@@ -3227,6 +3404,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         // Internal note so a rep knows why the total is below the sum of the
         // individual door prices. Never shown to the customer.
         (doorCount > 1 ? "\nPriced as a " + doorCount + " door job" : "") +
+        (S.detailsNote && S.detailsNote(state.answers) ? "\n" + S.detailsNote(state.answers) : "") +
         (state.place.address ? "\nAddress: " + state.place.address : "") +
         // Every option they looked at, not just the last. Without this a second
         // look overwrites the first and the rep never learns it happened.
@@ -4089,6 +4267,16 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
         // (+1XXXXXXXXXX) so HubSpot and the dialer get one consistent format.
         const pc = checkPhone(state.contact.phone);
         if (pc.ok) state.contact.phoneDigits = pc.digits;
+        if (S.noAddress) {
+          const pl = state.place, c = state.contact;
+          pl.street = (c.street || "").trim();
+          pl.zip = (c.zip || "").trim();
+          pl.state = stateFromZip(pl.zip);
+          pl.city = "";
+          // Only build a display address when there is a street; a bare ZIP
+          // must not end up in HubSpot's street field.
+          pl.address = pl.street ? pl.street + ", " + [pl.state, pl.zip].filter(Boolean).join(" ") : "";
+        }
         submitLead().then(() => {
           state.sent = true;
           const mid = state.result ? Math.round((state.result.low + state.result.high) / 2) : 0;
