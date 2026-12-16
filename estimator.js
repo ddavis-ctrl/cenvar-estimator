@@ -3223,7 +3223,7 @@ box-shadow:inset 0 2px 0 rgba(255,255,255,var(--d-hi)),
     /* --- Contact --- */
     const BASE_FIELDS = [
       { k: "fullName", label: "Full name", type: "text" },
-      { k: "email",    label: "Email",     type: "email" },
+      { k: "email",    label: "Email (optional)", type: "email", optional: true },
       { k: "phone",    label: "Phone",     type: "tel" }
     ];
 
